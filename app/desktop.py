@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import webview
@@ -20,12 +21,15 @@ import webview
 from app.cli import build_manual_processor, build_processor
 from app.config import PRESETS, AppPaths
 from app.core.adjustment_commands import resolve_adjustment_commands
+from app.core.adjustment_result import (
+    recover_adjustment_result,
+    save_reviewed_result,
+    snapshot_output,
+)
 from app.core.adjustment_session import AdjustmentSessionManager
 from app.core.batch import Processor
 from app.core.history_search import HistoryQuery, HistorySearchService
 from app.core.image_io import (
-    allocate_output_path,
-    copy_verified_image_atomic,
     discover_images,
     load_image,
 )
@@ -565,6 +569,12 @@ class DesktopApi:
                 "Recovered corrupt history database; backup=%s",
                 database_backup.name,
             )
+        self._adjustment_journal = self._job_database.with_suffix(".adjustment.json")
+        with JobStore(self._job_database) as store:
+            try:
+                recover_adjustment_result(store, self._adjustment_journal)
+            except (OSError, ValueError, KeyError):
+                LOGGER.exception("Could not recover an interrupted result replacement")
         self._settings_store = SettingsStore(self._paths.data_dir / "settings.json")
         self._settings, settings_backup = self._settings_store.load_with_recovery()
         self._settings_recovered = settings_backup is not None
@@ -1143,6 +1153,14 @@ class DesktopApi:
             current_revision = revision_entry[0] if revision_entry is not None else "base"
             if current_revision != revision:
                 raise ValueError("adjustment revision changed before rendering")
+            output_warning = ""
+            try:
+                output_snapshot = snapshot_output(job.output)
+            except (OSError, ValueError) as error:
+                output_snapshot = None
+                output_warning = f"无法覆盖当前结果，可以另存。{error}"
+            if not output_warning and job.output is not None and output_snapshot is None:
+                output_warning = "原结果文件已找不到，可以保存新结果。"
             loaded = load_image(job.source)
             image_shape = (
                 int(loaded.pixels_rgb.shape[0]),
@@ -1161,6 +1179,7 @@ class DesktopApi:
                 width=image_shape[1],
                 height=image_shape[0],
                 elapsed_seconds=result.elapsed_seconds,
+                output_snapshot=output_snapshot,
             )
             if session is None:
                 return
@@ -1177,6 +1196,13 @@ class DesktopApi:
                 {
                     "job_id": identifier,
                     "preview_token": session.preview_token,
+                    "replace_output_name": output_snapshot.path.name if output_snapshot else "",
+                    "output_warning": output_warning,
+                    "previous_delivery_name": (
+                        Path(job.post_processed_output).name
+                        if job.post_processed_output
+                        and Path(job.post_processed_output) != job.output else ""
+                    ),
                     "warnings": list(result.warnings),
                     "image": preview.image,
                     "width": preview.width,
@@ -1205,11 +1231,16 @@ class DesktopApi:
         self,
         identifier: str,
         preview_token: str,
+        mode: str = "auto",
     ) -> dict[str, object]:
-        """Commit a validated cache as a new versioned output."""
+        """Save a validated preview as the current result."""
 
+        if mode not in {"auto", "replace", "new"}:
+            return {"accepted": False, "message": "未知的保存方式。"}
         try:
             session = self._adjustments.get(identifier, preview_token)
+            if mode == "replace" and session.output_snapshot is None:
+                return {"accepted": False, "message": "没有可覆盖的结果，请保存为新结果。"}
             with JobStore(self._job_database) as store:
                 store.get_job(identifier)
                 revision_entry = store.latest_mask_revision_entry(identifier)
@@ -1230,7 +1261,7 @@ class DesktopApi:
         self._send_event("adjustment_save_started", {"job_id": identifier})
         threading.Thread(
             target=self._run_adjustment_save,
-            args=(identifier, preview_token),
+            args=(identifier, preview_token, mode),
             name="plate-removal-adjustment-save",
             daemon=True,
         ).start()
@@ -1240,53 +1271,47 @@ class DesktopApi:
         self,
         identifier: str,
         preview_token: str,
+        mode: str,
     ) -> None:
-        output: Path | None = None
-        committed = False
         try:
             session = self._adjustments.get(identifier, preview_token)
+            expected = None if mode == "new" else session.output_snapshot
             with JobStore(self._job_database) as store:
-                job = store.get_job(identifier)
-                revision_entry = store.latest_mask_revision_entry(identifier)
-                current_revision = (
-                    revision_entry[0] if revision_entry is not None else "base"
-                )
-                if current_revision != session.revision:
-                    raise ValueError("adjustment revision changed before saving")
-                while True:
-                    output = allocate_output_path(job.source)
-                    try:
-                        copy_verified_image_atomic(session.cache_path, output)
-                        break
-                    except FileExistsError:
-                        continue
-                store.record_adjustment_result(
+                output = save_reviewed_result(
+                    store,
+                    self._adjustment_journal,
                     identifier,
-                    output,
+                    session.revision,
+                    session.cache_path,
                     session.commands,
-                    elapsed_seconds=session.elapsed_seconds,
+                    session.elapsed_seconds,
+                    expected=expected,
                 )
-                committed = True
-            self._adjustments.finish(preview_token)
+            try:
+                self._adjustments.finish(preview_token)
+            except OSError:
+                LOGGER.exception("Could not remove saved preview cache")
             self._send_event(
                 "adjustment_saved",
                 {
                     "job_id": identifier,
                     "status": JobStatus.COMPLETED.value,
                     "output_name": output.name,
+                    "replaced": expected is not None,
                     "elapsed": round(session.elapsed_seconds, 3),
                 },
             )
             self._send_event("history_changed", {})
         except Exception as error:
-            if output is not None and output.is_file() and not committed:
-                output.unlink(missing_ok=True)
             LOGGER.exception("Adjustment save failed for job %s", identifier)
             self._send_event(
                 "adjustment_save_failed",
                 {
                     "job_id": identifier,
-                    "message": f"{type(error).__name__}: {error}",
+                    "message": (
+                        "结果文件可能正被占用或没有写入权限，请关闭占用程序后重试。"
+                        if isinstance(error, PermissionError) else str(error)
+                    ),
                 },
             )
         finally:
@@ -1332,6 +1357,8 @@ class DesktopApi:
                 job = store.get_job(identifier)
                 if job.status is not JobStatus.REVIEW_REQUIRED:
                     raise ValueError("job is not awaiting review")
+                expected = snapshot_output(job.output)
+                latest = store.latest_mask_revision_entry(identifier)
                 loaded = load_image(job.source)
                 mask = build_manual_mask(
                     (
@@ -1345,25 +1372,32 @@ class DesktopApi:
                 if processor is None:
                     processor = self._manual_processor_factory()
                     self._manual_processor = processor
-                result = processor.process(job.source, mask)
-                if result.output is None:
-                    raise ValueError("manual processing did not create an output")
-                store.record_adjustment_result(
-                    identifier,
-                    result.output,
-                    commands,
-                    elapsed_seconds=result.elapsed_seconds,
-                )
+                with TemporaryDirectory(dir=self._job_database.parent) as directory:
+                    staged = Path(directory) / job.source.name
+                    result = processor.render_to(job.source, mask, staged)
+                    if result.output is None:
+                        raise ValueError("manual processing did not create an output")
+                    output = save_reviewed_result(
+                        store,
+                        self._adjustment_journal,
+                        identifier,
+                        latest[0] if latest else "base",
+                        result.output,
+                        commands,
+                        result.elapsed_seconds,
+                        expected=expected,
+                    )
             self._send_event(
                 "review_finished",
                 {
                     "job_id": identifier,
                     "status": result.status.value,
-                    "output": str(result.output) if result.output else None,
+                    "output": str(output),
                     "warnings": list(result.warnings),
                     "elapsed": round(result.elapsed_seconds, 3),
                 },
             )
+            self._send_event("history_changed", {})
         except Exception as error:
             LOGGER.exception("Manual review failed for job %s", identifier)
             self._send_event(

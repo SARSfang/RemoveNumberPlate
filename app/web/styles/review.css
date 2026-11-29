@@ -251,6 +251,7 @@
 
 .editor-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
@@ -258,8 +259,8 @@
 }
 
 .editor-file {
-  min-width: 0;
-  flex: 1;
+  min-width: min(100%, 14rem);
+  flex: 1 1 14rem;
 }
 
 .editor-file strong,
@@ -273,6 +274,8 @@
 .editor-file span {
   color: var(--text-quiet);
   font-size: var(--font-xs);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .plate-region-list {

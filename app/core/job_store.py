@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -556,17 +557,20 @@ class JobStore:
         commands: Sequence[Mapping[str, object]],
         *,
         elapsed_seconds: float,
+        revision_id: str | None = None,
+        clear_post_processed: bool = False,
     ) -> str:
         """Commit an edited result while preserving its detector evidence."""
 
-        revision_id = str(uuid4())
+        revision_id = revision_id or str(uuid4())
         timestamp = datetime.now(UTC).isoformat()
-        with self._connection:
+        with self.adjustment_write():
             cursor = self._connection.execute(
                 """
                 UPDATE jobs
                 SET output = ?, status = ?, risks_json = '[]', error = NULL,
-                    elapsed_seconds = ?, updated_at = ?
+                    elapsed_seconds = ?, updated_at = ?,
+                    post_processed_output = CASE WHEN ? THEN NULL ELSE post_processed_output END
                 WHERE id = ?
                 """,
                 (
@@ -574,6 +578,7 @@ class JobStore:
                     JobStatus.COMPLETED.value,
                     elapsed_seconds,
                     timestamp,
+                    clear_post_processed,
                     identifier,
                 ),
             )
@@ -592,6 +597,26 @@ class JobStore:
                 ),
             )
         return revision_id
+
+    @contextmanager
+    def adjustment_write(self) -> Iterator[None]:
+        """Serialize the result file change with writers to the task database."""
+        if self._connection.in_transaction:
+            yield
+            return
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            yield
+
+    def related_file_paths(self, identifier: str) -> Iterator[Path]:
+        """Yield paths that must be protected from replacement by another job."""
+        for row in self._connection.execute(
+            "SELECT source, output, post_processed_output FROM jobs WHERE id <> ?",
+            (identifier,),
+        ):
+            for value in row:
+                if value:
+                    yield Path(value)
 
     def latest_mask_revision(self, identifier: str) -> list[dict[str, object]]:
         entry = self.latest_mask_revision_entry(identifier)

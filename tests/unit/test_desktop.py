@@ -405,15 +405,23 @@ def test_desktop_review_round_trip_uses_persisted_detection(tmp_path: Path) -> N
     assert status is JobStatus.COMPLETED
 
 
-def test_adjustment_preview_then_save_creates_new_version(
+@pytest.mark.parametrize("mode", ["auto", "new"])
+def test_adjustment_preview_then_save_uses_selected_mode(
     tmp_path: Path,
+    mode: str,
 ) -> None:
     source = tmp_path / "photo.jpg"
     output_dir = tmp_path / "车牌已消除"
-    first_output = output_dir / "photo_clean.jpg"
+    first_output = output_dir / "photo_clean_3.jpg"
     output_dir.mkdir()
     Image.new("RGB", (120, 80), "navy").save(source)
     Image.new("RGB", (120, 80), "black").save(first_output)
+    older_result = output_dir / "photo_clean.jpg"
+    Image.new("RGB", (120, 80), "blue").save(older_result)
+    delivery = output_dir / "delivery.jpg"
+    Image.new("RGB", (120, 80), "white").save(delivery)
+    delivered_bytes = delivery.read_bytes()
+    older_bytes = older_result.read_bytes()
     original_hash = source.read_bytes()
     old_result_hash = first_output.read_bytes()
     polygon = Quadrilateral(((30, 30), (80, 27), (82, 48), (28, 50)))
@@ -440,6 +448,8 @@ def test_adjustment_preview_then_save_creates_new_version(
         job_database=database,
     )
     api._send_event = lambda name, payload: events.append((name, payload))
+    with JobStore(database) as store:
+        store.set_post_processed_output(identifier, str(delivery))
 
     adjustment = api.get_adjustment_job(identifier)
     response = api.preview_adjustment(
@@ -463,14 +473,17 @@ def test_adjustment_preview_then_save_creates_new_version(
     while not any(name == "adjustment_preview_ready" for name, _ in events):
         assert time.monotonic() < deadline
         time.sleep(0.01)
-    assert list(output_dir.iterdir()) == [first_output]
+    assert set(output_dir.iterdir()) == {first_output, older_result, delivery}
     preview_payload = next(
         payload for name, payload in events if name == "adjustment_preview_ready"
     )
+    assert preview_payload["replace_output_name"] == first_output.name
+    assert preview_payload["previous_delivery_name"] == delivery.name
 
     save_response = api.save_adjustment(
         identifier,
         str(preview_payload["preview_token"]),
+        mode,
     )
 
     assert save_response["accepted"] is True
@@ -479,12 +492,16 @@ def test_adjustment_preview_then_save_creates_new_version(
         assert time.monotonic() < deadline
         time.sleep(0.01)
     second_output = output_dir / "photo_clean_2.jpg"
-    assert second_output.is_file()
+    saved_output = second_output if mode == "new" else first_output
+    assert second_output.is_file() == (mode == "new")
     assert source.read_bytes() == original_hash
-    assert first_output.read_bytes() == old_result_hash
+    assert older_result.read_bytes() == older_bytes
+    assert delivery.read_bytes() == delivered_bytes
+    assert (first_output.read_bytes() == old_result_hash) == (mode == "new")
     with JobStore(database) as store:
         saved = store.get_job(identifier)
-        assert saved.output == second_output
+        assert saved.output == saved_output
+        assert saved.post_processed_output is None
         assert saved.detections == (detection,)
         assert store.latest_mask_revision(identifier)[-1] == {
             "type": "set_margin",

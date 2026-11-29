@@ -6,10 +6,10 @@
 
 <p align="center">让汽车照片，专注于车本身。</p>
 <p align="center">离线批量处理 · 多车牌识别 · 高清修复 · 手动复核</p>
-<p align="center"><strong>v1.2.0 正式版</strong> &nbsp; / &nbsp; Windows 10 / 11 · 64 位 &nbsp; / &nbsp; 非商用许可</p>
+<p align="center"><strong>v1.2.1 正式版</strong> &nbsp; / &nbsp; Windows 10 / 11 · 64 位 &nbsp; / &nbsp; 非商用许可</p>
 
 <p align="center">
-  <a href="https://github.com/SARSfang/RemoveNumberPlate/releases/tag/v1.2.0"><strong>获取 Windows 版</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/SARSfang/RemoveNumberPlate/releases/tag/v1.2.1"><strong>获取 Windows 版</strong></a> &nbsp; · &nbsp;
   <a href="https://fangdian.xyz/remove-number-plate/">产品介绍与交互对比</a> &nbsp; · &nbsp;
   <a href="docs/user-guide.md">使用指南</a> &nbsp; · &nbsp;
   <a href="https://github.com/SARSfang/RemoveNumberPlate/issues">反馈问题</a>
@@ -32,7 +32,7 @@
 
 ## 下载与开始使用
 
-1. 打开 [v1.2.0 正式版发布页](https://github.com/SARSfang/RemoveNumberPlate/releases/tag/v1.2.0)，下载安装程序 `RemoveNumberPlate-Setup-v1.2.0-win64.exe`。
+1. 打开 [v1.2.1 正式版发布页](https://github.com/SARSfang/RemoveNumberPlate/releases/tag/v1.2.1)，下载安装程序 `RemoveNumberPlate-Setup-v1.2.1-win64.exe`。
 2. 安装后启动“消除车牌”，拖入照片或文件夹，选择处理质量并开始处理。完整 CPU 发行包包含高清运行组件，无需自行安装 Python、CUDA 或 cuDNN。
 3. 在预览中切换原图和处理结果；需要修改时进入“调整区域”，确认后保存。
 
@@ -77,7 +77,7 @@
 <details>
 <summary>查看旧版界面示例（v1.0.0）</summary>
 
-此图仅展示旧版布局；当前 v1.2.0 已更新 Logo、设置控件与高清处理选项。
+此图展示旧版布局。v1.2 系列已更新 Logo、设置控件与高清处理选项。
 
 ![v1.0.0 旧版界面示例](example.png)
 

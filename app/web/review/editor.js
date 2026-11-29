@@ -17,6 +17,7 @@
     selectedPolygonId: null,
     previewCommand: null,
     previewToken: null,
+    replaceOutputName: "",
     previewEpoch: 0,
     tool: "polygon",
     brushSize: 36,
@@ -596,8 +597,14 @@
       ? "正在生成…"
       : "生成临时预览";
     $("#continue-adjustment-button").hidden = state.phase !== "preview_ready";
-    $("#save-adjustment-button").hidden = state.phase !== "preview_ready";
-    $("#save-adjustment-button").disabled = state.phase === "saving";
+    const canSave = state.phase === "preview_ready";
+    const saveButton = $("#save-adjustment-button");
+    saveButton.hidden = !canSave;
+    saveButton.disabled = !canSave;
+    saveButton.textContent = state.replaceOutputName ? "覆盖消除结果" : "保存结果";
+    const copyButton = $("#save-adjustment-copy-button");
+    copyButton.hidden = !canSave || !state.replaceOutputName;
+    copyButton.disabled = copyButton.hidden;
     $("#editor-result-tab").disabled = !state.resultImage;
     $("#editor-mask-tab").classList.toggle("is-active", state.viewVariant === "mask");
     $("#editor-result-tab").classList.toggle("is-active", state.viewVariant === "result");
@@ -852,14 +859,21 @@
     }
   }
 
-  async function savePreview() {
-    if (!state.current || !state.previewToken) return;
-    const response = await PlateApp.bridge.call(
-      "save_adjustment",
-      state.current.id,
-      state.previewToken
-    );
-    if (!response.accepted) PlateApp.toast.show(response.message);
+  async function savePreview(mode) {
+    if (!state.current || !state.previewToken || state.phase !== "preview_ready") return;
+    state.phase = "saving";
+    updateEditorButtons();
+    try {
+      const response = await PlateApp.bridge.call(
+        "save_adjustment", state.current.id, state.previewToken, mode
+      );
+      if (response.accepted) return;
+      PlateApp.toast.show(response.message);
+    } catch (error) {
+      PlateApp.toast.show(`无法保存：${error.message || error}`);
+    }
+    state.phase = "preview_ready";
+    updateEditorButtons();
   }
 
   async function cancelAndReturn() {
@@ -921,10 +935,16 @@
           if (state.previewEpoch !== epoch || !state.current || state.current.id !== jobId) return;
           state.resultImage = image;
           state.previewToken = payload.preview_token;
+          state.replaceOutputName = payload.replace_output_name || "";
           state.phase = "preview_ready";
           state.viewVariant = "result";
           state.dirty = true;
-          $("#review-risk-text").textContent = "这是临时结果；满意后再保存为新文件";
+          const target = state.replaceOutputName
+            ? `覆盖目标：${state.replaceOutputName}` : "保存后生成结果文件";
+          const delivery = payload.previous_delivery_name
+            ? `交付副本 ${payload.previous_delivery_name} 仍是上次处理的版本。` : "";
+          $("#review-risk-text").textContent = [target, payload.output_warning, delivery]
+            .filter(Boolean).join("。");
           updateEditorButtons();
           draw();
         };
@@ -944,13 +964,13 @@
         break;
       case "adjustment_save_started":
         state.phase = "saving";
-        $("#review-risk-text").textContent = "正在保存新结果…";
+        $("#review-risk-text").textContent = "正在保存结果…";
         updateEditorButtons();
         break;
       case "adjustment_saved":
         state.previewToken = null;
         state.dirty = false;
-        PlateApp.toast.show(`已保存 ${payload.output_name}`);
+        PlateApp.toast.show(`已${payload.replaced ? "覆盖" : "保存"} ${payload.output_name}`);
         if (state.mode === "single") {
           resetEditorState();
           setMode("queue");
@@ -961,7 +981,9 @@
         break;
       case "adjustment_save_failed":
         state.phase = "preview_ready";
-        $("#review-risk-text").textContent = "保存失败，临时结果仍可再次保存";
+        $("#review-risk-text").textContent = state.replaceOutputName
+          ? `保存失败，覆盖目标：${state.replaceOutputName}。也可另存为新结果。`
+          : "保存失败，临时结果仍可再次保存";
         updateEditorButtons();
         PlateApp.toast.show(`保存失败：${payload.message}`);
         break;
@@ -1041,9 +1063,10 @@
       draw();
     });
     $("#save-adjustment-button").addEventListener("click", () => {
-      savePreview().catch((error) =>
-        PlateApp.toast.show(`无法保存：${error.message || error}`)
-      );
+      savePreview(state.replaceOutputName ? "replace" : "new");
+    });
+    $("#save-adjustment-copy-button").addEventListener("click", () => {
+      savePreview("new");
     });
     $("#cancel-adjustment-button").addEventListener("click", cancelAndReturn);
     $("#editor-mask-tab").addEventListener("click", () => showView("mask"));

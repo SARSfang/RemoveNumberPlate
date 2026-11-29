@@ -93,7 +93,7 @@ def allocate_output_path(source: Path) -> Path:
     suffix = source.suffix.lower()
     candidate = output_directory / f"{source.stem}_clean{suffix}"
     index = 2
-    while candidate.exists():
+    while os.path.lexists(candidate):
         candidate = output_directory / f"{source.stem}_clean_{index}{suffix}"
         index += 1
     return candidate

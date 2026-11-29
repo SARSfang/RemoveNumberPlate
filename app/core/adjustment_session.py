@@ -12,6 +12,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.core.adjustment_result import OutputSnapshot
+
 
 @dataclass(frozen=True, slots=True)
 class AdjustmentSession:
@@ -25,6 +27,7 @@ class AdjustmentSession:
     width: int
     height: int
     elapsed_seconds: float
+    output_snapshot: OutputSnapshot | None = None
 
     @property
     def commands(self) -> list[dict[str, object]]:
@@ -107,6 +110,7 @@ class AdjustmentSessionManager:
         width: int,
         height: int,
         elapsed_seconds: float,
+        output_snapshot: OutputSnapshot | None = None,
     ) -> AdjustmentSession | None:
         with self._lock:
             pending = self._pending
@@ -125,6 +129,7 @@ class AdjustmentSessionManager:
                 width=width,
                 height=height,
                 elapsed_seconds=elapsed_seconds,
+                output_snapshot=output_snapshot,
             )
             self._session = session
             return session
