@@ -161,7 +161,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-release-${{ github.ref_name }}
+          # Branch names can contain slashes, which artifact names reject.
+          name: windows-release-${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
           path: |
             dist/installer/*.exe
             dist/installer/SHA256SUMS.txt
